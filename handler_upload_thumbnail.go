@@ -1,10 +1,14 @@
 package main
 
 import (
-	"encoding/base64"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
@@ -30,18 +34,6 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	fmt.Println("uploading thumbnail for video", videoID, "by user", userID)
-
-	const maxMemory = 10 << 20 //bit shift 20 to the left (20MB)
-	r.ParseMultipartForm(maxMemory)
-
-	file, header, err := r.FormFile("thumbnail")
-	mediaType := header.Header.Get("Content-Type")
-	f, err := io.ReadAll(file)
-	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "error reading file to []byte: %v", err)
-	}
-
 	video, err := cfg.db.GetVideo(videoID)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "error getting video: %v", err)
@@ -51,19 +43,62 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		respondWithError(w, http.StatusUnauthorized, "user id doesn't match", err)
 	}
 
-	videoThumbnails[videoID] = thumbnail{
-		data:      f,
-		mediaType: mediaType,
+	const maxMemory = 10 << 20 //bit shift 20 to the left (20MB)
+	r.ParseMultipartForm(maxMemory)
+
+	file, header, err := r.FormFile("thumbnail")
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "unable to parse form request", err)
+	}
+	defer file.Close()
+
+	mediaType, _, err := mime.ParseMediaType(header.Header.Get("Content-Type"))
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "error getting mime type", err)
+		return
+	}
+	if !slices.Contains([]string{"image/jpeg", "image/png"}, mediaType) {
+		respondWithError(w, http.StatusBadRequest, "only 'image/jpeg' and 'image/png' are supported", nil)
+		return
 	}
 
-	// var url string = "http://localhost:" + cfg.port + "/api/thumbnails/" + videoIDString
+	// _, err := io.ReadAll(file)
+	// if err != nil {
+	// 	respondWithError(w, http.StatusInternalServerError, "error reading file to []byte: %v", err)
+	// }
 
-	fileStr := base64.StdEncoding.EncodeToString(videoThumbnails[videoID].data)
-	dataUrl := "data:" + videoThumbnails[videoID].mediaType + ";base64," + fileStr
+	ext := strings.Split(mediaType, "/")[1]
 
-	video.ThumbnailURL = &dataUrl
+	assetDiskPath := filepath.Join(cfg.assetsRoot, videoIDString+"."+ext)
 
-	cfg.db.UpdateVideo(video)
+	fmt.Printf("outPath: %v\n", assetDiskPath)
+	dst, err := os.Create(assetDiskPath)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "unable to create file", err)
+	}
+	defer dst.Close()
+
+	// _, err = osPath.Write(f)
+	// if err != nil {
+	// 	respondWithError(w, http.StatusInternalServerError, "unable to write file to path", err)
+	// }
+
+	_, err = io.Copy(dst, file)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "unable to wirte file", err)
+	}
+
+	// fileStr := base64.StdEncoding.EncodeToString(videoThumbnails[videoID].data)
+	// dataUrl := "data:" + videoThumbnails[videoID].mediaType + ";base64," + fileStr
+
+	assetURL := "http://localhost:" + cfg.port + "/" + assetDiskPath
+
+	video.ThumbnailURL = &assetURL
+
+	err = cfg.db.UpdateVideo(video)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "couldn't update video", err)
+	}
 
 	respondWithJSON(w, http.StatusOK, video)
 }
