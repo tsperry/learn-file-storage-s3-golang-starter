@@ -1,7 +1,8 @@
 package main
 
 import (
-	"fmt"
+	"crypto/rand"
+	"encoding/base64"
 	"io"
 	"mime"
 	"net/http"
@@ -69,9 +70,16 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 
 	ext := strings.Split(mediaType, "/")[1]
 
-	assetDiskPath := filepath.Join(cfg.assetsRoot, videoIDString+"."+ext)
+	b := make([]byte, 32)
+	_, err = rand.Read(b)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "error generating rand byte", err)
+	}
 
-	fmt.Printf("outPath: %v\n", assetDiskPath)
+	randIDString := base64.RawURLEncoding.EncodeToString(b)
+
+	assetDiskPath := filepath.Join(cfg.assetsRoot, randIDString+"."+ext)
+
 	dst, err := os.Create(assetDiskPath)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "unable to create file", err)
