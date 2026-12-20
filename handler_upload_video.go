@@ -46,10 +46,12 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	video, err := cfg.db.GetVideo(videoID)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "error getting video: %v", err)
+		return
 	}
 
 	if video.UserID != userID {
 		respondWithError(w, http.StatusUnauthorized, "user id doesn't match", err)
+		return
 	}
 
 	// http.MaxBytesReader()
@@ -58,6 +60,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	file, header, err := r.FormFile("video")
 	if err != nil {
 		respondWithError(w, http.StatusBadRequest, "unable to parse form request", err)
+		return
 	}
 	defer file.Close()
 
@@ -74,6 +77,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	osFile, err := os.CreateTemp("", "tubely-upload.mp4")
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "unable to save local copy", err)
+		return
 	}
 	fmt.Printf("osFile.Name(): %v\n", osFile.Name())
 	defer os.Remove(osFile.Name())
@@ -81,9 +85,27 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 
 	io.Copy(osFile, file)
 
+	fastPath, err := processVideoForFastStart(osFile.Name())
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "ubale to convert to fast start", err)
+		return
+	}
+	err = os.Rename(fastPath, osFile.Name())
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "unable to rename fast start file", err)
+		return
+	}
+
+	osFile, err = os.Open(osFile.Name())
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "unable to open fast file path", err)
+		return
+	}
+
 	aspectRatio, err := getVideoAspectRatio(osFile.Name())
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "ubale to get aspect ratio", err)
+		return
 	}
 
 	prefix := "other"
@@ -96,6 +118,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	_, err = osFile.Seek(0, io.SeekStart)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "error resetting pointer for temp file", err)
+		return
 	}
 
 	bucket := os.Getenv("S3_BUCKET")
@@ -106,6 +129,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	_, err = rand.Read(b)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "error generating rand byte", err)
+		return
 	}
 
 	randIDString := base64.RawURLEncoding.EncodeToString(b)
@@ -118,7 +142,12 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		Key:         &key,
 	}
 
-	cfg.s3Client.PutObject(context.Background(), &so)
+	s3PutOut, err := cfg.s3Client.PutObject(context.Background(), &so)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "error uploadedin to s3", err)
+		return
+	}
+	fmt.Printf("s3PutOut.Size: %v\n", s3PutOut.Size)
 
 	videoURL := "http://" + os.Getenv("S3_BUCKET") + ".s3." + os.Getenv("S3_REGION") + ".amazonaws.com/" + key
 	fmt.Printf("videoURL: %v\n", videoURL)
@@ -127,6 +156,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	err = cfg.db.UpdateVideo(video)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "couldn't update video", err)
+		return
 	}
 
 	respondWithJSON(w, http.StatusOK, video)
@@ -170,4 +200,24 @@ func getVideoAspectRatio(filePath string) (string, error) {
 		return "16:9", nil
 	}
 	return "other", nil
+}
+
+func processVideoForFastStart(filePath string) (string, error) {
+
+	outPath := filePath + ".processing"
+
+	cmd := exec.Command("ffmpeg", "-i", filePath, "-c", "copy", "-movflags", "faststart", "-f", "mp4", outPath)
+
+	fmt.Printf("cmd: %v\n", cmd)
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err != nil {
+		fmt.Printf("run error: %v, stderr: %q\n", err, stderr.String())
+		return "", err
+	}
+	return outPath, nil
 }
