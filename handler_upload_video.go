@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -78,6 +81,18 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 
 	io.Copy(osFile, file)
 
+	aspectRatio, err := getVideoAspectRatio(osFile.Name())
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "ubale to get aspect ratio", err)
+	}
+
+	prefix := "other"
+	if aspectRatio == "16:9" {
+		prefix = "landscape"
+	} else if aspectRatio == "9:16" {
+		prefix = "portrait"
+	}
+
 	_, err = osFile.Seek(0, io.SeekStart)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "error resetting pointer for temp file", err)
@@ -94,7 +109,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	}
 
 	randIDString := base64.RawURLEncoding.EncodeToString(b)
-	key := randIDString + "." + ext
+	key := prefix + "/" + randIDString + "." + ext
 
 	so := s3.PutObjectInput{
 		Body:        osFile,
@@ -102,11 +117,6 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		Bucket:      &bucket,
 		Key:         &key,
 	}
-
-	fmt.Printf("so.Body: %v\n", so.Body)
-	fmt.Printf("so.ContentType: %v\n", *so.ContentType)
-	fmt.Printf("so.Bucket: %v\n", *so.Bucket)
-	fmt.Printf("so.Key: %v\n", *so.Key)
 
 	cfg.s3Client.PutObject(context.Background(), &so)
 
@@ -121,4 +131,43 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 
 	respondWithJSON(w, http.StatusOK, video)
 
+}
+
+func getVideoAspectRatio(filePath string) (string, error) {
+	fmt.Printf("filePath: %v\n", filePath)
+
+	type VideoProbe struct {
+		Streams []struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		} `json:"streams"`
+	}
+
+	cmd := exec.Command("ffprobe", "-v", "error", "-print_format", "json", "-show_streams", filePath)
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err != nil {
+		fmt.Printf("run error: %v, stderr: %q\n", err, stderr.String())
+		return "", err
+	}
+
+	out := stdout.Bytes()
+	var videoDim VideoProbe
+	if err := json.Unmarshal(out, &videoDim); err != nil {
+		fmt.Printf("run error: %v", err)
+		return "", err
+	}
+
+	ratio := float32(videoDim.Streams[0].Height) / float32(videoDim.Streams[0].Width)
+	if ratio > 1.7 && ratio < 1.8 {
+		return "9:16", nil
+	} else if ratio > 0.5 && ratio < 0.6 {
+		return "16:9", nil
+	}
+	return "other", nil
 }
