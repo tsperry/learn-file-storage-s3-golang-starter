@@ -14,11 +14,9 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
-	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -151,20 +149,13 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	}
 	fmt.Printf("s3PutOut.Size: %v\n", s3PutOut.Size)
 
-	// videoURL := "http://" + os.Getenv("S3_BUCKET") + ".s3." + os.Getenv("S3_REGION") + ".amazonaws.com/" + key
-	videoURL := bucket + "," + key
+	videoURL := "https://" + os.Getenv("S3_DIST") + "/" + key
 	fmt.Printf("videoURL: %v\n", videoURL)
 	video.VideoURL = &videoURL
 
 	err = cfg.db.UpdateVideo(video)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "couldn't update video", err)
-		return
-	}
-
-	video, err = cfg.dbVideoToSignedVideo(video)
-	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "couldn't presign video url", err)
 		return
 	}
 
@@ -229,41 +220,4 @@ func processVideoForFastStart(filePath string) (string, error) {
 		return "", err
 	}
 	return outPath, nil
-}
-
-func generatePresignedURL(s3Client *s3.Client, bucket, key string, expireTime time.Duration) (string, error) {
-
-	psc := s3.NewPresignClient(s3Client)
-	params := s3.GetObjectInput{
-		Bucket: &bucket,
-		Key:    &key,
-	}
-	psr, err := psc.PresignGetObject(context.Background(), &params, s3.WithPresignExpires(expireTime))
-	if err != nil {
-		fmt.Printf("run error: %v", err)
-		return "", err
-	}
-	fmt.Printf("psr.URL: %v\n", psr.URL)
-	return psr.URL, nil
-}
-
-func (cfg *apiConfig) dbVideoToSignedVideo(video database.Video) (database.Video, error) {
-
-	if video.VideoURL == nil {
-		return video, nil
-	}
-
-	videoUrl := *video.VideoURL
-
-	video_url := strings.Split(videoUrl, ",")
-	bucket := video_url[0]
-	key := video_url[1]
-
-	url, err := generatePresignedURL(cfg.s3Client, bucket, key, time.Duration(time.Minute*5))
-	if err != nil {
-		return video, err
-	}
-	video.VideoURL = &url
-	return video, nil
-
 }
